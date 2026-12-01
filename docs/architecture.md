@@ -122,6 +122,56 @@ The insert runs only after both calls have produced a `SourceResult`. `@Transact
 
 An invalid VIN throws `InvalidVinException` from `Vin.parse` on the controller thread. `search` is not called.
 
+flowchart TB
+    CLIENT["💻 Client"]
+
+    subgraph EDGE["Edge Layer"]
+        GW["🚪 API Gateway"]
+        LB["⚖️ Load Balancer"]
+    end
+
+    subgraph K8S["☸️ Kubernetes Cluster"]
+        subgraph APP["Application Layer"]
+            P1["☕ Spring Boot Pod 1"]
+            P2["☕ Spring Boot Pod 2"]
+            P3["☕ Spring Boot Pod 3"]
+            HPA["📈 Horizontal Pod Autoscaler"]
+        end
+    end
+
+    subgraph CACHE["Cache Layer"]
+        REDIS[("⚡ Redis Cluster")]
+    end
+
+    subgraph DATA["Database Layer"]
+        PRIMARY[("🐘 PostgreSQL Primary")]
+        REPLICA[("📖 PostgreSQL Read Replicas")]
+    end
+
+    subgraph EXTERNAL["External Services"]
+        SALES["Sales API"]
+        SERVICE["Service API"]
+    end
+
+    subgraph OBS["Observability"]
+        MONITOR["📊 Metrics / Grafana"]
+        LOG["📝 Centralized Logging"]
+        TRACE["🔍 Distributed Tracing"]
+    end
+
+    CLIENT --- GW --- LB
+    LB --- P1
+    LB --- P2
+    LB --- P3
+    HPA -.-> APP
+
+    APP --- REDIS
+    APP --- PRIMARY
+    PRIMARY --- REPLICA
+    APP --- SALES
+    APP --- SERVICE
+    APP --- OBS
+    
 ## 5. Application layer
 
 `search(Vin)` does four things, in this order:
