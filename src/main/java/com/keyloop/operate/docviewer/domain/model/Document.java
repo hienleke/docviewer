@@ -14,6 +14,8 @@ public record Document(
         String reference,
         DocumentSource source) {
 
+    public static final int MAX_TEXT_LENGTH = 500;
+
     public Document {
         id = required(id, "id");
         name = required(name, "name");
@@ -35,6 +37,22 @@ public record Document(
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " is required");
         }
+        if (value.length() > MAX_TEXT_LENGTH) {
+            throw new IllegalArgumentException(field + " exceeds " + MAX_TEXT_LENGTH + " characters");
+        }
+        if (containsControl(value)) {
+            throw new IllegalArgumentException(field + " contains a control character");
+        }
         return value;
+    }
+
+    private static boolean containsControl(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (character <= 0x1F || character == 0x7F) {
+                return true;
+            }
+        }
+        return false;
     }
 }

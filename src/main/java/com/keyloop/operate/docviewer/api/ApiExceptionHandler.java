@@ -1,5 +1,6 @@
 package com.keyloop.operate.docviewer.api;
 
+import com.keyloop.operate.docviewer.application.exception.SearchOverloadedException;
 import com.keyloop.operate.docviewer.domain.exception.InvalidVinException;
 import com.keyloop.operate.docviewer.domain.model.DocumentSearchResult;
 import org.springframework.http.HttpStatus;
@@ -33,6 +34,14 @@ public class ApiExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
         problem.setTitle("Invalid VIN");
         return problem(HttpStatus.BAD_REQUEST, problem);
+    }
+
+    @ExceptionHandler(SearchOverloadedException.class)
+    ResponseEntity<ProblemDetail> overloaded() {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.SERVICE_UNAVAILABLE, "The search could not be accepted.");
+        problem.setTitle("Search unavailable");
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, problem);
     }
 
     @ExceptionHandler(RuntimeException.class)

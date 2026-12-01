@@ -1,5 +1,6 @@
 package com.keyloop.operate.docviewer.api;
 
+import com.keyloop.operate.docviewer.application.exception.SearchOverloadedException;
 import com.keyloop.operate.docviewer.application.port.in.SearchDocumentsUseCase;
 import com.keyloop.operate.docviewer.domain.exception.InvalidVinException;
 import com.keyloop.operate.docviewer.domain.model.Document;
@@ -15,6 +16,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 import java.time.Instant;
 import java.util.List;
@@ -27,11 +29,12 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(DocumentSearchController.class)
-@Import(ApiExceptionHandler.class)
+@Import({ApiExceptionHandler.class, ApiSecurityHeadersFilter.class})
 class DocumentSearchControllerTest {
 
     private static final Vin VIN = Vin.parse("1HGCM82633A004352");
@@ -55,7 +58,7 @@ class DocumentSearchControllerTest {
                         document("service-1", "Repair order", "service-1-ref", DocumentSource.SERVICE))),
                 SEARCHED_AT));
 
-        mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value()))
+        expectSecurityHeaders(mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value())))
                 .andExpect(status().isOk())
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.vin").value("1HGCM82633A004352"))
@@ -92,7 +95,7 @@ class DocumentSearchControllerTest {
 
     @Test
     void anInvalidVinIsRejectedBeforeTheSearch() throws Exception {
-        mvc.perform(get("/api/v1/vehicles/{vin}/documents", "1HGCM82633A00435I"))
+        expectSecurityHeaders(mvc.perform(get("/api/v1/vehicles/{vin}/documents", "1HGCM82633A00435I")))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.title").value("Invalid VIN"))
@@ -156,7 +159,7 @@ class DocumentSearchControllerTest {
                 SourceResult.timeout(DocumentSource.SERVICE),
                 SEARCHED_AT));
 
-        mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value()))
+        expectSecurityHeaders(mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value())))
                 .andExpect(status().isBadGateway())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.title").value("Document sources unavailable"))
@@ -188,7 +191,7 @@ class DocumentSearchControllerTest {
         when(searchDocuments.search(VIN)).thenThrow(new DataAccessResourceFailureException(
                 "jdbc:postgresql://localhost/docviewer password=secret"));
 
-        mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value()))
+        expectSecurityHeaders(mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value())))
                 .andExpect(status().isInternalServerError())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.title").value("Search failed"))
@@ -241,17 +244,43 @@ class DocumentSearchControllerTest {
     }
 
     @Test
+    void anOverloadedSearchIsUnavailableAndHidesThePool() throws Exception {
+        when(searchDocuments.search(VIN)).thenThrow(new SearchOverloadedException());
+
+        expectSecurityHeaders(mvc.perform(get("/api/v1/vehicles/{vin}/documents", VIN.value())))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.title").value("Search unavailable"))
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.detail").value("The search could not be accepted."))
+                .andExpect(content().string(not(containsString("RejectedExecution"))))
+                .andExpect(content().string(not(containsString("queue"))))
+                .andExpect(content().string(not(containsString("ThreadPool"))));
+    }
+
+    @Test
     void anUnknownRouteStaysNotFound() throws Exception {
-        mvc.perform(get("/api/v1/unknown"))
+        expectSecurityHeaders(mvc.perform(get("/api/v1/unknown")))
                 .andExpect(status().isNotFound())
                 .andExpect(content().string(not(containsString("Search failed"))));
     }
 
     @Test
     void anUnsupportedMethodStaysMethodNotAllowed() throws Exception {
-        mvc.perform(post("/api/v1/vehicles/{vin}/documents", VIN.value()))
+        expectSecurityHeaders(mvc.perform(post("/api/v1/vehicles/{vin}/documents", VIN.value())))
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(content().string(not(containsString("Search failed"))));
+    }
+
+    private static ResultActions expectSecurityHeaders(ResultActions result) throws Exception {
+        return result
+                .andExpect(header().string(ApiSecurityHeadersFilter.CONTENT_TYPE_OPTIONS, "nosniff"))
+                .andExpect(header().string(ApiSecurityHeadersFilter.CACHE_CONTROL, "no-store"))
+                .andExpect(header().string(ApiSecurityHeadersFilter.FRAME_OPTIONS, "DENY"))
+                .andExpect(header().string(ApiSecurityHeadersFilter.REFERRER_POLICY, "no-referrer"))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"))
+                .andExpect(header().doesNotExist("Strict-Transport-Security"))
+                .andExpect(header().doesNotExist("Content-Security-Policy"));
     }
 
     private static Document document(String id, String name, String reference, DocumentSource source) {

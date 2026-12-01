@@ -1,713 +1,316 @@
-# System Design Document
-## Unified Vehicle Document Viewer
+# System Design
 
-**Project:** Keyloop Technical Assessment – Scenario D  
-**Implementation:** Backend  
-**Language:** Java 21  
-**Framework:** Spring Boot  
-**Architecture Style:** Hexagonal Architecture  
-**Status:** Current implementation with future scalability considerations
+Unified Document Viewer, Keyloop Scenario D, backend track. This document describes the design that is in the source tree, then the changes that are deliberately not in it.
 
----
+The current build is one Spring Boot process. It is sized for the assessment and for a local demo. It has not been load-tested, and the executor below is not a production capacity setting.
 
-# 1. Overview
+## 1. Scope
 
-## 1.1 Purpose
+Implemented:
 
-The Unified Vehicle Document Viewer provides a single REST API for retrieving vehicle-related documents from two independent external systems:
+- `GET /api/v1/vehicles/{vin}/documents`
+- VIN validation before any outbound call
+- Concurrent Sales and Service calls, then one merged list
+- Partial success, total failure, and per-source timeout
+- One PostgreSQL history row per accepted search
+- Request id on the HTTP response and in log lines
+- Liveness and readiness probes
 
-- **Sales System:** Provides vehicle sales documents.
-- **Service System:** Provides vehicle repair orders and service documents.
+Not implemented:
 
-Instead of requiring clients to integrate with multiple systems, the application aggregates the results and exposes a unified API.
+- A user interface
+- Authentication or authorization
+- A query API for search history
+- Retry, circuit breaker, cache, message broker
+- Custom business metrics, distributed tracing, Prometheus, or Grafana
+- More than one application replica
 
-The system is designed with a focus on:
+Sales and Service in local development are WireMock. The assessment does not publish an official payload. The JSON fields in the adapters and in `mock-services/` are the contract this code implements. That contract is an assumption about the external systems, not a vendor specification.
 
-- Maintainability and separation of concerns.
-- Resilience against external dependency failures.
-- Concurrent integration with independent external systems.
-- Reliable search history persistence.
-- Observability and operational diagnostics.
-- A foundation for future horizontal scaling.
+## 2. Style
 
-## 1.2 Scope
+Modular monolith, hexagonal boundaries.
 
-The current implementation includes:
+| Layer | Depends on | Does not depend on |
+| --- | --- | --- |
+| `domain` | Java types in the domain | Spring, JDBC, HTTP |
+| `application` | Domain and its own ports | RestClient, SQL, servlet types |
+| `api` | `SearchDocumentsUseCase` and domain results | Adapter classes |
+| `infrastructure` | Ports and domain models | Being called by the domain |
 
-- REST API for vehicle document searches.
-- VIN validation and normalization.
-- Concurrent Sales and Service API calls.
-- Document aggregation.
-- Partial success and complete failure handling.
-- Search history persistence in PostgreSQL.
-- External API integration using Spring RestClient.
-- Bounded concurrency and timeout controls.
-- Request correlation and structured logging.
-- Health checks through Spring Boot Actuator.
-
-The current implementation is an assessment-scale solution. It is not yet configured or load-tested for one million users.
-
----
-
-# 2. Functional Architecture
-
-## 2.1 High-Level Architecture
+External response records stay in `infrastructure.sales` and `infrastructure.service`. The use case sees `Document` and `SourceResult` only.
 
 ```mermaid
-flowchart TB
-    Client[API Client / Swagger / cURL]
+flowchart LR
+    caller[Caller]
+    filter[RequestCorrelationFilter]
+    api[DocumentSearchController]
+    useCase[SearchDocumentsService]
+    sales[SalesDocumentAdapter]
+    service[ServiceDocumentAdapter]
+    history[JdbcSearchHistoryRepository]
+    salesApi[Sales API]
+    serviceApi[Service API]
+    db[(PostgreSQL)]
 
-    subgraph Application["Unified Document Viewer"]
-        API[REST API Controller]
-        Validation[VIN Validation]
-        UseCase[Search Documents Use Case]
-        Aggregation[Document Aggregation Service]
-        Executor[Bounded Thread Pool]
-        History[Search History Repository]
-        ErrorHandling[Exception Handling]
-    end
-
-    Sales[External Sales API]
-    Service[External Service API]
-    DB[(PostgreSQL)]
-
-    Client --> API
-    API --> Validation
-    Validation --> UseCase
-    UseCase --> Aggregation
-
-    Aggregation --> Executor
-    Executor --> Sales
-    Executor --> Service
-
-    Aggregation --> History
-    History --> DB
-
-    API --> ErrorHandling
-    ErrorHandling --> Client
-    Aggregation --> API
+    caller --> filter --> api --> useCase
+    useCase --> sales --> salesApi
+    useCase --> service --> serviceApi
+    useCase --> history --> db
 ```
 
-## 2.2 Architectural Style
+`SearchDocumentsUseCase` is the only inbound port. `SearchDocumentsService` is its implementation. There is not a second aggregation component behind it.
 
-The application follows Hexagonal Architecture (Ports and Adapters).
+## 3. Components
 
-The objective is to keep business logic independent of infrastructure and external technologies.
+| Component | Responsibility |
+| --- | --- |
+| `RequestCorrelationFilter` | Sets `X-Request-ID` and the MDC key `requestId` |
+| `DocumentSearchController` | Parses the VIN, calls the use case, maps HTTP 200 or HTTP 502 |
+| `ApiExceptionHandler` | HTTP 400 for an invalid VIN, HTTP 503 when the search pool is exhausted, HTTP 500 for an unexpected failure |
+| `Vin` | Trim, uppercase, and the 17-character rule |
+| `SearchDocumentsService` | Submits both ports, waits, builds the result, then saves history |
+| `SalesDocumentAdapter`, `ServiceDocumentAdapter` | Map one external payload into domain documents and set the source |
+| `ExternalSourceCall` | Map HTTP, connection, and body failures onto domain exceptions |
+| `JdbcSearchHistoryRepository` | Insert one row inside its own transaction |
+| `SearchDocumentsConfiguration` | Build the bounded executor and the service |
 
-### Domain Layer
+`DocumentSearchResult.aggregationStatus()` derives the outcome. It is not stored.
 
-Responsible for core business concepts and rules.
+| Sales | Service | Aggregation | HTTP |
+| --- | --- | --- | --- |
+| `SUCCESS` | `SUCCESS` | `SUCCESS` | 200 |
+| `SUCCESS` | `FAILED` or `TIMED_OUT` | `PARTIAL_SUCCESS` | 200 |
+| `FAILED` or `TIMED_OUT` | `SUCCESS` | `PARTIAL_SUCCESS` | 200 |
+| both not `SUCCESS` | both not `SUCCESS` | `FAILED` | 502 |
 
-Examples:
+An empty list on `SUCCESS` stays success. Documents from the unsuccessful source are omitted. Documents from the successful source are kept, with Sales documents first.
 
-- Vehicle VIN.
-- Document.
-- Source status.
-- Aggregation result.
-- Business exceptions.
-
-The domain layer does not depend on Spring, PostgreSQL, or external HTTP clients.
-
-### Application Layer
-
-Coordinates business use cases.
-
-Main responsibilities:
-
-- Execute document searches.
-- Coordinate Sales and Service integrations.
-- Aggregate results.
-- Determine the overall search outcome.
-- Persist search history through an application port.
-
-The application layer depends on abstractions rather than infrastructure implementations.
-
-### Infrastructure Layer
-
-Provides technical implementations of application ports.
-
-Examples:
-
-- Sales API adapter.
-- Service API adapter.
-- PostgreSQL search history repository.
-- HTTP client configuration.
-- Executor configuration.
-- Request correlation and observability components.
-
-### API Layer
-
-Exposes the application through REST endpoints.
-
-Responsibilities:
-
-- Request mapping.
-- Input validation.
-- HTTP response mapping.
-- API-level exception handling.
-
----
-
-# 3. Technology Choices
-
-| Technology | Purpose | Rationale |
-|---|---|---|
-| Java 21 | Programming language | Mature ecosystem and modern language features |
-| Spring Boot | Application framework | Production-oriented application infrastructure |
-| Spring MVC | REST API | Straightforward synchronous HTTP request handling |
-| RestClient | External HTTP integration | Suitable for synchronous HTTP calls |
-| CompletableFuture | Concurrent execution | Allows independent external calls to execute concurrently |
-| PostgreSQL | Search history persistence | Reliable relational persistence |
-| JDBC | Database access | Explicit SQL and lightweight persistence |
-| Flyway | Database migrations | Version-controlled schema changes |
-| WireMock | External API simulation | Repeatable integration and failure testing |
-| Springdoc OpenAPI | API documentation | Interactive API exploration |
-| Spring Boot Actuator | Health endpoints | Application liveness and readiness checks |
-
-The technology choices are intentionally pragmatic. Reactive infrastructure, distributed messaging, and additional persistence systems are not introduced without a demonstrated requirement.
-
----
-
-# 4. Request and Data Flow
-
-## 4.1 Document Search Flow
+## 4. Request flow
 
 ```mermaid
 sequenceDiagram
-    autonumber
     participant Client
-    participant API as REST Controller
-    participant App as SearchDocumentsUseCase
-    participant Service as Aggregation Service
-    participant Sales as Sales API
-    participant Repair as Service API
+    participant Filter as RequestCorrelationFilter
+    participant API as DocumentSearchController
+    participant App as SearchDocumentsService
+    participant Sales
+    participant Service
     participant DB as PostgreSQL
 
-    Client->>API: GET /api/v1/vehicles/{vin}/documents
-    API->>API: Validate and normalize VIN
-
-    alt Invalid VIN
-        API-->>Client: 400 Bad Request
-    else Valid VIN
-        API->>App: Search documents
-        App->>Service: Execute aggregation
-
-        par Concurrent external calls
-            Service->>Sales: GET /vehicles/{vin}/documents
-            Sales-->>Service: Sales documents / failure
+    Client->>Filter: GET /api/v1/vehicles/{vin}/documents
+    Filter->>API: X-Request-ID in MDC
+    API->>API: Vin.parse
+    alt invalid VIN
+        API-->>Client: 400 problem+json
+    else valid VIN
+        par both tasks submitted before the wait
+            App->>Sales: GET /vehicles/{vin}/documents
         and
-            Service->>Repair: GET /vehicles/{vin}/repair-orders
-            Repair-->>Service: Service documents / failure
+            App->>Service: GET /vehicles/{vin}/repair-orders
         end
-
-        Service->>DB: Persist search history
-        DB-->>Service: Persistence result
-
-        Service-->>API: Aggregated search result
-        API-->>Client: HTTP response
+        App->>DB: insert search_history
+        alt both sources unsuccessful
+            API-->>Client: 502
+        else at least one SUCCESS
+            API-->>Client: 200
+        end
     end
 ```
 
-## 4.2 Aggregation Outcomes
+The insert runs only after both calls have produced a `SourceResult`. `@Transactional` is on `JdbcSearchHistoryRepository.save` only. The Sales and Service HTTP calls are outside that transaction. If the insert throws, the exception leaves the use case and the client receives HTTP 500. The search is not reported as saved.
 
-The application supports three aggregation outcomes:
+An invalid VIN throws `InvalidVinException` from `Vin.parse` on the controller thread. `search` is not called.
 
-| Outcome | Sales | Service | HTTP response |
-|---|---|---|---|
-| SUCCESS | Success | Success | 200 |
-| PARTIAL_SUCCESS | Success | Failure | 200 |
-| PARTIAL_SUCCESS | Failure | Success | 200 |
-| FAILED | Failure | Failure | 502 |
+## 5. Application layer
 
-The API preserves source attribution so clients can identify which external system supplied each document.
+`search(Vin)` does four things, in this order:
 
-A valid search request is recorded in search history, including searches where external systems fail.
+1. Submit `SalesDocumentPort.findByVin` and `ServiceDocumentPort.findByVin` to the executor.
+2. Wait with `CompletableFuture.allOf(...).get(deadline)`.
+3. Build one `DocumentSearchResult`. The domain derives the aggregation status.
+4. Save one `SearchHistory` through `SearchHistoryRepository`.
 
-Invalid VIN requests do not invoke external APIs and do not create search history records.
+The service is a plain class. Spring constructs it in `SearchDocumentsConfiguration` and passes the ports, a clock, the deadline, and the executor wrapped by `MdcPropagatingExecutor`. The wrapper copies the MDC map captured at submission onto the worker and restores the worker's previous map afterwards.
 
-External document contents are not persisted. PostgreSQL stores search history only.
+Each adapter sets `DocumentSource` itself. A source field inside the external JSON cannot override that label.
 
----
+## 6. Concurrency
 
-# 5. Failure Handling and Resilience Strategy
+`documentSearchExecutor` is a `ThreadPoolExecutor`:
 
-## 5.1 Failure Handling Principles
+| Setting | Value in code |
+| --- | --- |
+| Core and maximum threads | 2 |
+| Queue | `ArrayBlockingQueue` of 8 |
+| Rejection policy | `AbortPolicy` |
+| Thread names | `document-search-N`, daemon |
+| Shutdown | Bean `destroyMethod = shutdown` |
 
-The Sales and Service systems are independent dependencies.
+Each search submits two tasks. About five searches can be accepted together before the pool rejects another submission. This bound is the assessment configuration. It is not a claim that one process can serve a large concurrent population.
 
-A failure in one source should not automatically prevent the application from returning documents from the other source.
+`supplyAsync` uses that executor directly. A rejected submission throws `RejectedExecutionException` on the request thread. `SearchDocumentsService` maps that to `SearchOverloadedException` and does not call `save`. The API returns HTTP 503 with the fixed detail `The search could not be accepted.` That status means this process's executor is exhausted. The body does not name the pool, the queue, or the exception class. This is not HTTP 429 and not a per-caller limit. Unexpected exceptions stay HTTP 500. If the first submission is accepted and the second is rejected, the first task may still run, and its result is discarded.
 
-The application therefore uses:
+The servlet thread stays on `get` until both futures complete or the deadline fires. Completing a future at the deadline does not cancel the HTTP call. `CompletableFuture.complete` also does not replace a result that is already set, so a source that finished keeps its status.
 
-- Concurrent execution.
-- Bounded thread pool capacity.
-- Connection and read timeouts.
-- Aggregation deadline.
-- Per-source failure classification.
-- Partial success handling.
-- Request correlation for troubleshooting.
+## 7. Timeouts and failure
 
-## 5.2 Current Failure Handling Flow
+Three different limits apply. They are not one timeout counted twice.
 
-```mermaid
-flowchart TD
-    A[Incoming Request] --> B{Valid VIN?}
+| Limit | Value | Where it is enforced |
+| --- | --- | --- |
+| Connect timeout | 1 second | JDK `HttpClient` via `docviewer.external.connect-timeout` |
+| Read timeout | 1.5 seconds | `docviewer.external.response-timeout=1500ms` |
+| Aggregation deadline | 3 seconds | `SearchDocumentsService.AGGREGATION_DEADLINE` |
 
-    B -- No --> C[Return 400 Bad Request]
-    B -- Yes --> D[Execute Sales and Service Calls Concurrently]
+The calls overlap, so the wait is the slower call, capped by the deadline. One call's connect plus read is 2.5 seconds, inside the 3 second wait. The HTTP timeouts are what release a blocked worker. The deadline is the backstop when a task has not finished, including when it is still queued.
 
-    D --> E[Sales Result]
-    D --> F[Service Result]
+`ExternalSourceCall` classifies the outcome:
 
-    E --> G{Sales Successful?}
-    F --> H{Service Successful?}
+| Condition | Source status | Log category |
+| --- | --- | --- |
+| HTTP timeout (`HttpTimeoutException` or `SocketTimeoutException`) | `TIMED_OUT` | `timeout` |
+| Other connection failure | `FAILED` | `unreachable` |
+| Non-success HTTP status, including 404 | `FAILED` | `http_status` |
+| Unreadable body, null list, more than 100 documents, missing required field | `FAILED` | `invalid_payload` or `unreadable_body` |
 
-    G --> I[Evaluate Aggregation]
-    H --> I
+`TIMED_OUT` is not stored as `FAILED`. Both count as unsuccessful when `aggregationStatus()` is derived. There is no retry.
 
-    I --> J{Number of Successful Sources}
+A history row is written for every accepted search, including `FAILED` and `TIMED_OUT`, and then the controller chooses 200 or 502.
 
-    J -- Both --> K[SUCCESS]
-    J -- One --> L[PARTIAL_SUCCESS]
-    J -- None --> M[FAILED]
+Expected source failures are logged as one warning line with the category, the HTTP status when present, and the request id. That line does not include the response body or the upstream URL. Unexpected exceptions are logged with the throwable. HTTP 500 uses the fixed detail `The search could not be completed.`
 
-    K --> N[Persist Search History]
-    L --> N
-    M --> N
+### Why retry and a circuit breaker are absent
 
-    N --> O{Persistence Successful?}
+Both would change behavior that this version keeps explicit. A retry would send another call to a source that has already failed or timed out, inside a deadline that is only 3 seconds. A circuit breaker would hide later calls after a threshold that this process does not measure. The current controls are the bounded pool, the two HTTP timeouts, the aggregation deadline, and partial success. Adding a breaker or a retry is a later decision, after failure rates are measured. Neither is in `pom.xml` or in the service.
 
-    O -- No --> P[Unexpected Error / HTTP 500]
-    O -- Yes --> Q{Aggregation Outcome}
+## 8. Persistence
 
-    Q -- SUCCESS --> R[HTTP 200]
-    Q -- PARTIAL_SUCCESS --> S[HTTP 200 with Partial Results]
-    Q -- FAILED --> T[HTTP 502]
-```
+One table, `search_history`, created by Flyway `V1__create_search_history.sql`. There is no JPA and no second migration.
 
-## 5.3 Timeout Strategy
+| Column | Rule |
+| --- | --- |
+| `id` | Identity. `SearchHistory` has no id. |
+| `vin` | `char(17)`, check `^[A-HJ-NPR-Z0-9]{17}$` |
+| `searched_at` | `timestamptz`, written in UTC |
+| `sales_status`, `service_status` | `SUCCESS`, `FAILED`, or `TIMED_OUT` |
+| `document_count` | Zero or greater, and zero unless a source succeeded |
 
-The current implementation uses bounded timeout controls:
+VIN is not unique. The same vehicle can be searched again. The index is `(vin, searched_at desc)`. The repository has no query method, and the API does not read the table. The index is there for a future lookup. It is unused by the current request path.
 
-| Configuration | Current value | Purpose |
-|---|---:|---|
-| Connection timeout | 1 second | Limits time spent establishing an external connection |
-| Read timeout | 1.5 seconds | Limits waiting for an external response |
-| Aggregation deadline | 3 seconds | Bounds the aggregation operation |
-| Executor threads | 2 | Limits concurrent blocking tasks |
-| Executor queue capacity | 8 | Bounds pending tasks |
-| Rejection policy | AbortPolicy | Rejects submissions when executor capacity is exhausted |
+The database does not store document bodies. Documents remain in Sales and Service.
 
-The aggregation deadline and socket timeouts serve different purposes.
+`spring.datasource.hikari.*` is not set. The connection pool is the framework default. This document does not claim a pool size that the properties file does not contain.
 
-The aggregation deadline bounds how long the application waits for the combined operation. It does not guarantee that an already-running blocking HTTP request is cancelled.
+## 9. Observability
 
-The HTTP connection and read timeouts provide the underlying bounds on blocking network operations.
+Implemented:
 
-## 5.4 Failure Scenarios
+- `X-Request-ID`, validated as 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_`, and `-`. Any other value, including a control character, becomes a UUID. The same value is written on the response.
+- MDC key `requestId`, copied onto pool workers and removed after the request.
+- One info line after a successful insert: aggregation status, both source statuses, document count, `durationMs`, and `requestId`.
+- Warning lines for expected source failures.
+- `/actuator/health/liveness` includes `livenessState` only.
+- `/actuator/health/readiness` includes `readinessState` and `db`.
+- `management.endpoints.web.exposure.include=health`. `/actuator/env` is not exposed.
 
-| Scenario | Current behavior |
-|---|---|
-| Invalid VIN | Return HTTP 400 without external calls |
-| Sales API unavailable | Continue with Service result |
-| Service API unavailable | Continue with Sales result |
-| Both external APIs unavailable | Return HTTP 502 |
-| External API timeout | Treat the affected source as failed |
-| Executor capacity exhausted | Reject task submission; handle as a source/application failure according to the aggregation path |
-| PostgreSQL unavailable during history persistence | Request fails with an unexpected server error |
-| Unexpected application exception | Return HTTP 500 |
+Liveness does not check PostgreSQL, Sales, or Service. Readiness does check the database. A Sales or Service failure leaves both probes up, so one external outage does not remove the process from traffic while the other source can still answer.
 
-## 5.5 Circuit Breaker and Retry Decisions
+Not implemented, and not described here as present:
 
-Circuit breakers and automatic retries are not implemented in the current version.
+- A JSON log encoder or a Logback pattern that prints MDC as its own field. The request id is inside the message text. Logs go to the process console. No log file is configured.
+- Custom counters or timers.
+- A tracing library, span, or trace id. The request id is correlation inside this process only. It is not propagated to Sales or Service.
+- Prometheus or Grafana.
 
-This is an intentional decision rather than an omission.
+## 10. Security
 
-The current implementation already has bounded execution and timeout controls. There is not yet sufficient production telemetry to establish whether retries or circuit breakers would provide measurable benefits.
+The boundary this process enforces is input shape, response disclosure, and resource caps. Caller identity is outside the process. Details and severities are in [security-review.md](security-review.md).
 
-For a future production deployment:
+### Authentication and authorization
 
-- Introduce an independent circuit breaker for Sales and Service.
-- Avoid allowing failures in one dependency to affect the other.
-- Retry only transient failures.
-- Use bounded retries with exponential backoff and jitter.
-- Do not retry validation errors or ordinary client-side 4xx responses.
-- Avoid retrying non-idempotent operations without appropriate safeguards.
+Requirements assumption A-2: this assessment has no authentication and no per-user authorization. There is no Spring Security dependency, no API key, and no user or dealer type. Any client that can open port 8080 can search any valid VIN. The response is document metadata, not file content.
 
-A circuit breaker should be based on dependency-level failures, not every unsuccessful business response.
+That is acceptable only for the assessment and a trusted network. It is not an access-control design. In a later deployment, TLS and authentication belong at a gateway, or this process becomes an OAuth2 resource server with the issuer and audience supplied as configuration. Authorization would then decide whether that caller may search the VIN, before `search` runs. HTTP 400 for a malformed VIN stays as it is. A VIN the caller may not see would be HTTP 403 and would not call Sales, Service, or the history insert. None of that is implemented.
 
----
+### Input validation
 
-# 6. Persistence Design
+| Input | Rule in code |
+| --- | --- |
+| VIN | Trim, `Locale.ROOT` uppercase, then `^[A-HJ-NPR-Z0-9]{17}$`. Failure is HTTP 400 with a fixed detail. The use case is not called and no history row is written. |
+| `X-Request-ID` | 1–64 characters from `A-Za-z0-9_-` after trim. A control character, including CR or LF, replaces the whole value with a UUID before it is written on the response or into MDC. |
+| Sales and Service JSON | At most 100 documents, checked after Jackson has built the list. Each of `id`, `name`, `type`, and `reference` must be non-blank, at most 500 characters, and free of ISO control characters. A violation fails that source. Neither the client message nor the domain exception message contains the rejected text. Validation runs before aggregation. History stores statuses and a count, not document text. |
+| History insert | Named JDBC parameters. The VIN is the validated value. |
 
-## 6.1 Search History
+There is no query string and no request body on the search endpoint. The request-header limit is set to 8KB.
 
-PostgreSQL is used to persist search history.
+`JdkClientHttpRequest` reads the upstream body with `HttpResponse.BodyHandlers.ofInputStream()`. Jackson then builds the whole response object. The 100-document check and the 500-character check run after that object exists. This application does not set a Jackson string limit, so the library default of 20,000,000 characters still applies during parsing. A huge array can be allocated before the 100-document check rejects it. Replacing the client with a streaming parser is not part of this assessment. The read timeout remains 1.5 seconds.
 
-The current design intentionally avoids storing external document contents.
+### Rate limiting
 
-Benefits include:
+This process does not return HTTP 429 and does not keep a request counter. The 2-thread pool with a queue of 8 is a concurrency bound. When it rejects work, the client receives HTTP 503 and no history row is written. A shared request limit needs a caller identity and a place in front of every replica. That is a gateway concern. Adding a process-local map, or Redis only for this assessment, would not be a distributed limit.
 
-- Reduced data duplication.
-- Smaller database storage requirements.
-- Clear separation between document ownership and search history.
-- Reduced coupling to external document schemas.
+### Secrets
 
-## 6.2 Database Responsibilities
+`docviewer` / `docviewer` in `application.properties` and `compose.yaml` are the local Compose defaults. Tests use `test` / `test`. Neither pair is a production credential. Deployment should inject `DOCVIEWER_DB_URL`, `DOCVIEWER_DB_USERNAME`, and `DOCVIEWER_DB_PASSWORD` from the environment or a secrets manager. Sales and Service are called with no credential. Expected failure logs omit upstream bodies and URLs. HTTP 500 uses the fixed detail `The search could not be completed.` `server.error.include-message`, `include-binding-errors`, and `include-stacktrace` are `never`.
 
-The database is responsible for:
+### CORS and headers
 
-- Persisting valid search attempts.
-- Recording the search outcome.
-- Supporting search history retrieval if required in future iterations.
+No browser origin is configured, and CORS is not enabled. There is no `Access-Control-Allow-Origin` header.
 
-The current persistence implementation is synchronous.
+`ApiSecurityHeadersFilter` sets `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. HSTS is not set, because this process serves plain HTTP and the header belongs on the TLS terminator. Content-Security-Policy is not set, because Swagger UI is served from this process and a strict policy would block it.
 
-If search history becomes a mandatory audit record, persistence failure must remain visible to the caller or be handled through a durable mechanism.
+### Actuator
 
-An asynchronous queue should not silently replace mandatory persistence without an explicit reliability guarantee.
+Only `health` is exposed. Liveness does not include the database or the external APIs. Readiness includes the database. `show-details` and `show-components` are `never`. `env` and `configprops` keep `show-values=never` even though those endpoints are not exposed. `/actuator/heapdump` and `/actuator/threaddump` are not exposed.
 
----
+### What is not a security control here
 
-# 7. Observability Strategy
+Swagger UI remains enabled for the local demo. Compose publishes PostgreSQL and the WireMock admin ports for the same demo. Neither is a production edge.
 
-Observability is necessary to understand application behavior and diagnose failures across external dependencies.
+## 11. Technology choices
 
-## 7.1 Current Implementation
+| Choice | Why this codebase uses it | Trade-off |
+| --- | --- | --- |
+| Spring MVC and `RestClient` | The operation is a bounded synchronous wait | The servlet thread blocks until the futures finish |
+| `CompletableFuture` on one pool | Two independent calls overlap without a second programming model | The pool must be bounded, and MDC must be copied by hand |
+| JDBC `JdbcClient` | One insert and no reload | No object mapper and no query API |
+| PostgreSQL and Flyway | The assessment requires a relational store and a repeatable schema | Readiness depends on that database |
+| Partial success | One dead system still returns the other system's documents | Clients must read the source statuses |
+| No retry and no breaker | Avoid extra load without a measured failure rate | A caller can hit a failing source on every search until the timeout |
+| No cache | Sales and Service own the documents, and no freshness rule is defined | A repeated VIN calls both systems again |
 
-| Capability | Current status |
-|---|---|
-| Request correlation ID | Implemented |
-| MDC propagation across executor tasks | Implemented |
-| Structured completion logs | Implemented |
-| Source-level failure logs | Implemented |
-| Request duration logging | Implemented |
-| Liveness health check | Implemented |
-| Readiness health check | Implemented |
-| Database readiness check | Implemented |
-| Custom business metrics | Not implemented |
-| Distributed tracing | Not implemented |
-| Prometheus/Grafana integration | Not implemented |
+WebFlux, Redis, and Kafka are not used. The `pom.xml` dependencies are Web, Actuator, Springdoc, JDBC, Flyway, and the PostgreSQL driver. Test scope adds JUnit, WireMock, and Testcontainers.
 
-## 7.2 Logging
+## 12. Scale, stated separately from the current process
 
-Each request receives a correlation identifier.
+The process is stateless apart from the history insert, so more than one copy can sit behind a load balancer later. That deployment is not in this repository. Compose starts one PostgreSQL and two WireMock containers. It does not start the application, and it does not start a second application replica.
 
-The identifier is returned through the `X-Request-ID` response header and propagated through application execution using MDC.
+What would have to be measured before any scale claim:
 
-Completion logs include information such as:
+- Searches per second and how often the same VIN repeats
+- Upstream latency against the 1 second and 1.5 second limits
+- How often the pool rejects work
+- Insert rate on `search_history`
 
-- Request ID.
-- Aggregation status.
-- Sales source status.
-- Service source status.
-- Document count.
-- Request duration.
+Until those numbers exist, the honest capacity statement is the table in section 6: 2 threads and a queue of 8. Horizontal copies, a gateway, read replicas, partitioning, and a cache are possible later. They are not components of this build. A cache, if one is ever added, would have to keep a per-source success for a defined time and would still have to record each search if the history rule stays as it is. Failed and timed-out sources would still need a later call.
 
-Expected external failures are logged without unnecessarily exposing exception details or sensitive response data.
+## 13. GenAI in the design
 
-## 7.3 Health Checks
+An AI assistant was used to compare options, sketch the ports, and draft tests and these documents. The source in this repository is the record of what was kept.
 
-The application exposes separate liveness and readiness checks.
+The assistant proposed, and the tree does not contain, a reactive stack, a document snapshot table, retries, a circuit breaker, and a metrics or tracing stack. Those proposals were dropped because the assessment's synchronous search does not require them and because the code would then document features it does not run.
 
-- **Liveness:** Indicates whether the application process is functioning.
-- **Readiness:** Indicates whether the application is ready to serve traffic, including database availability.
+Verification that does exist is automated: VIN rules, partial and total failure, timeout classification, adapter mapping, the history insert and its checks, the HTTP status mapping, correlation and MDC, and the health probes. `mvn test` runs that suite. Docker must be available because the Spring tests start PostgreSQL with Testcontainers.
 
-External Sales and Service availability is intentionally not used as a global readiness condition.
+## 14. Decisions that are easy to misread
 
-This prevents one unavailable external dependency from automatically removing otherwise functional application instances from service.
-
-## 7.4 Future Observability Improvements
-
-For production operation, consider adding:
-
-- Request rate and error-rate metrics.
-- Latency percentiles, especially p95 and p99.
-- Per-dependency latency and failure metrics.
-- Executor active thread and queue utilization metrics.
-- Database connection pool metrics.
-- Distributed tracing using OpenTelemetry.
-- Prometheus and Grafana dashboards.
-- Alerting based on service-level objectives.
-
----
-
-# 8. Scalability and Evolution Towards 1 Million Users
-
-## 8.1 Scalability Considerations
-
-One million registered users does not necessarily mean one million concurrent requests.
-
-Capacity planning must be based on actual workload characteristics, including:
-
-- Requests per second.
-- Concurrent in-flight requests.
-- Average and tail latency.
-- External API throughput limits.
-- Database throughput.
-- Traffic distribution and peak load.
-
-Little's Law provides a useful starting point:
-
-\[
-L = \lambda \times W
-\]
-
-Where:
-
-- \(L\) = average number of requests in flight.
-- \(\lambda\) = average request arrival rate.
-- \(W\) = average time spent processing a request.
-
-For example, if the application receives 500 requests per second and average request latency is 2 seconds:
-
-\[
-L = 500 \times 2 = 1000
-\]
-
-The system would need to support approximately 1,000 concurrent in-flight requests on average.
-
-This is an illustrative calculation, not a capacity claim for the current implementation.
-
-## 8.2 Future Scalable Architecture
-
-```mermaid
-flowchart TB
-    Users[Clients]
-
-    Edge[CDN / WAF]
-    Gateway[API Gateway]
-
-    subgraph Application["Horizontally Scaled Application Layer"]
-        API1[Application Instance 1]
-        API2[Application Instance 2]
-        API3[Application Instance N]
-    end
-
-    subgraph Resilience["Dependency Protection"]
-        RL[Rate Limiting]
-        CB[Per-Dependency Circuit Breakers]
-        BH[Bulkheads and Concurrency Limits]
-    end
-
-    subgraph External["External Systems"]
-        Sales[Sales API]
-        Service[Service API]
-    end
-
-    subgraph Data["Persistence Layer"]
-        DB[(PostgreSQL Primary)]
-        Replica[(Read Replicas)]
-        Cache[(Optional Distributed Cache)]
-    end
-
-    Obs[Centralized Logs / Metrics / Traces]
-
-    Users --> Edge
-    Edge --> Gateway
-    Gateway --> RL
-
-    RL --> API1
-    RL --> API2
-    RL --> API3
-
-    API1 --> CB
-    API2 --> CB
-    API3 --> CB
-
-    CB --> BH
-    BH --> Sales
-    BH --> Service
-
-    API1 --> DB
-    API2 --> DB
-    API3 --> DB
-
-    DB --> Replica
-
-    API1 -.-> Cache
-    API2 -.-> Cache
-    API3 -.-> Cache
-
-    API1 -.-> Obs
-    API2 -.-> Obs
-    API3 -.-> Obs
-```
-
-This is a target architecture for future evolution, not a description of the current implementation.
-
-## 8.3 Scaling Application Instances
-
-The application is designed around stateless request processing, making horizontal scaling a reasonable future direction.
-
-A production deployment could introduce:
-
-- Multiple application replicas.
-- Load balancing.
-- API gateway.
-- Rate limiting.
-- Container orchestration.
-- Independent resource limits per external dependency.
-
-Each instance would need its own bounded executor and appropriate connection limits.
-
-Adding application replicas alone does not solve external API capacity constraints. Aggregate concurrency across all replicas must remain within the capacity of Sales and Service.
-
-## 8.4 External Dependency Protection
-
-As traffic grows, external services may become the main throughput bottleneck.
-
-Potential improvements:
-
-- Separate concurrency limits for Sales and Service.
-- Independent circuit breakers.
-- Selective retries with backoff and jitter.
-- Rate limiting.
-- Bulkheads to isolate dependency failures.
-- Carefully defined degradation behavior.
-
-These controls prevent one slow or unavailable dependency from consuming all application resources.
-
-## 8.5 Database Scaling
-
-Potential PostgreSQL improvements include:
-
-1. Review and optimize indexes based on actual search-history queries.
-2. Configure and size connection pools.
-3. Use connection pooling infrastructure such as PgBouncer if necessary.
-4. Introduce read replicas for read-heavy workloads.
-5. Consider table partitioning as history volume increases.
-6. Evaluate archival and retention policies.
-7. Consider sharding only when simpler scaling approaches are insufficient.
-
-Database scaling should follow query and workload measurements rather than assumptions based solely on user count.
-
-## 8.6 Caching
-
-Caching is not currently implemented.
-
-A distributed cache such as Redis could be considered if:
-
-- External document data is expensive to retrieve.
-- Data freshness requirements permit caching.
-- Cache invalidation rules can be defined.
-- Cache keys include the correct vehicle and authorization context.
-
-Caching should not be introduced without understanding document freshness and data ownership.
-
-## 8.7 Asynchronous Processing
-
-The current API performs aggregation and search-history persistence synchronously.
-
-If future requirements allow asynchronous processing, a message broker could be introduced for selected workloads.
-
-However, if search history is a mandatory audit record, asynchronous persistence must use a durable delivery mechanism, such as a transactional outbox, rather than best-effort fire-and-forget messaging.
-
----
-
-# 9. Reliability and Operational Considerations
-
-The following principles guide future production hardening:
-
-- Keep application instances stateless.
-- Bound all concurrency and queues.
-- Define explicit timeout budgets.
-- Isolate independent external dependencies.
-- Avoid unbounded retries.
-- Monitor queue saturation and rejection rates.
-- Keep liveness independent from temporary dependency outages.
-- Keep readiness aligned with the dependencies required to serve traffic.
-- Define service-level objectives before capacity optimization.
-- Perform load and failure testing before production scaling claims.
-
-The system should evolve based on observed bottlenecks rather than introducing infrastructure prematurely.
-
----
-
-# 10. GenAI Design Usage
-
-## 10.1 Role of GenAI
-
-GenAI was used as an engineering assistant during design, implementation planning, code review, and test-case exploration.
-
-It supported activities such as:
-
-- Exploring architectural alternatives.
-- Reviewing separation of concerns.
-- Identifying potential failure scenarios.
-- Reviewing timeout and concurrency decisions.
-- Suggesting test scenarios.
-- Improving technical documentation.
-
-## 10.2 Engineering Responsibility
-
-AI-generated suggestions were treated as proposals rather than authoritative implementation decisions.
-
-The engineering process retained human responsibility for:
-
-- Validating business requirements.
-- Reviewing architectural decisions.
-- Checking implementation against the assessment.
-- Running automated tests.
-- Reviewing failure behavior.
-- Verifying that documentation reflects actual code.
-
-No AI-generated code or architectural recommendation was considered correct without verification.
-
-## 10.3 Verification Approach
-
-Verification included:
-
-- Unit tests for domain and application behavior.
-- Adapter tests for external integrations.
-- Integration tests for persistence.
-- API tests for HTTP behavior.
-- Failure-path tests.
-- Actuator health-check tests.
-
-The final test report should be updated whenever the implementation changes.
-
----
-
-# 11. Design Decisions and Trade-offs
-
-| Decision | Reason | Trade-off |
-|---|---|---|
-| Hexagonal Architecture | Isolate business logic from infrastructure | More interfaces and initial structure |
-| Spring MVC | Appropriate for synchronous REST API | Blocking request execution |
-| RestClient | Simple synchronous external integration | Requires bounded blocking resources |
-| CompletableFuture | Parallelize independent external calls | Requires executor lifecycle and context propagation |
-| Bounded ThreadPoolExecutor | Protect application resources | Requests may be rejected under saturation |
-| PostgreSQL | Reliable search history persistence | Database availability affects successful request completion |
-| Partial success | Preserve useful results during dependency failure | Clients must understand source-level status |
-| No circuit breaker initially | Avoid unnecessary complexity without operational evidence | Repeated failures may still generate calls until timeout controls take effect |
-| No automatic retry initially | Avoid latency amplification and duplicate work | Transient failures are not automatically retried |
-| No cache initially | Avoid unclear freshness and invalidation rules | Repeated searches call external systems again |
-
----
-
-# 12. Future Evolution Roadmap
-
-| Stage | Focus | Potential improvements |
-|---|---|---|
-| Current | Assessment implementation | REST API, aggregation, persistence, timeout controls, basic observability |
-| Stage 1 | Production visibility | Metrics, tracing, dashboards, alerts |
-| Stage 2 | Resilience | Independent circuit breakers, bulkheads, selective retries |
-| Stage 3 | Horizontal scaling | Multiple application instances, gateway, load balancing |
-| Stage 4 | Data scaling | Index optimization, connection pool tuning, read replicas |
-| Stage 5 | Workload optimization | Caching or asynchronous processing where justified |
-| Stage 6 | Large-scale validation | Load testing, capacity planning, SLO validation, failure testing |
-
-These stages are possible evolution paths, not commitments to introduce every technology.
-
----
-
-# 13. Conclusion
-
-The Unified Vehicle Document Viewer demonstrates a modular backend architecture for aggregating documents from independent external systems.
-
-The current implementation prioritizes clear business boundaries, concurrent integration, bounded resource usage, predictable failure handling, persistent search history, and basic operational visibility.
-
-The architecture provides a foundation for future horizontal scaling. However, supporting one million users or a specific concurrent workload would require workload-based capacity planning, production observability, dependency protection, infrastructure sizing, and load testing.
-
-The design deliberately separates implemented capabilities from future architectural options to avoid claiming production readiness without supporting evidence.
+| Statement | What the code does |
+| --- | --- |
+| The calls are parallel, so the budget is the sum of both timeouts | The wait is the slower call, bounded by 3 seconds |
+| The aggregation deadline cancels HTTP | It completes the future only. The read timeout ends the socket |
+| A timeout is a `FAILED` status | The status is `TIMED_OUT`. Aggregation still treats it as unsuccessful |
+| History is written inside the HTTP transaction | The HTTP calls finish first. The insert has its own transaction |
+| The pool is ready for a large user population | 2 threads and a queue of 8 reject further work |
+| The pool is a rate limit | Rejection is HTTP 503. There is no HTTP 429 |
+| Logs, metrics, and traces are all present | Request-id log lines and health probes are present. Metrics and traces are not |

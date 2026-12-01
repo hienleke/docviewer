@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.keyloop.operate.docviewer.domain.model.VinTest
--------------------------------------------------------------------------------
-Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in com.keyloop.operate.docviewer.domain.model.VinTest

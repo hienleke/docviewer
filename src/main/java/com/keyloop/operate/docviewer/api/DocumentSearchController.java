@@ -130,6 +130,22 @@ public class DocumentSearchController {
                                     }
                                     """))),
             @ApiResponse(
+                    responseCode = "503",
+                    description = """
+                            The search pool could not accept the work. This is not a rate limit. \
+                            No history row is stored. The detail does not describe the pool.
+                            """,
+                    content = @Content(
+                            mediaType = "application/problem+json",
+                            schema = @Schema(implementation = ProblemDetail.class),
+                            examples = @ExampleObject(value = """
+                                    {
+                                      "title": "Search unavailable",
+                                      "status": 503,
+                                      "detail": "The search could not be accepted."
+                                    }
+                                    """))),
+            @ApiResponse(
                     responseCode = "500",
                     description = "The search could not be saved, or an unexpected failure occurred. The detail does not include the internal error.",
                     content = @Content(

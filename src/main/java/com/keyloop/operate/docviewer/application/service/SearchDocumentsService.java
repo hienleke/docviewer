@@ -1,6 +1,7 @@
 package com.keyloop.operate.docviewer.application.service;
 
 import com.keyloop.operate.docviewer.application.RequestIds;
+import com.keyloop.operate.docviewer.application.exception.SearchOverloadedException;
 import com.keyloop.operate.docviewer.application.port.in.SearchDocumentsUseCase;
 import com.keyloop.operate.docviewer.application.port.out.SalesDocumentPort;
 import com.keyloop.operate.docviewer.application.port.out.SearchHistoryRepository;
@@ -23,6 +24,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
@@ -66,10 +68,10 @@ public final class SearchDocumentsService implements SearchDocumentsUseCase {
     public DocumentSearchResult search(Vin vin) {
         Objects.requireNonNull(vin, "vin");
         long startedAt = System.nanoTime();
-        CompletableFuture<SourceResult> sales = CompletableFuture.supplyAsync(
-                () -> call(DocumentSource.SALES, () -> salesDocuments.findByVin(vin)), executor);
-        CompletableFuture<SourceResult> service = CompletableFuture.supplyAsync(
-                () -> call(DocumentSource.SERVICE, () -> serviceDocuments.findByVin(vin)), executor);
+        CompletableFuture<SourceResult> sales = submit(
+                DocumentSource.SALES, () -> salesDocuments.findByVin(vin));
+        CompletableFuture<SourceResult> service = submit(
+                DocumentSource.SERVICE, () -> serviceDocuments.findByVin(vin));
         await(sales, service);
 
         DocumentSearchResult result = new DocumentSearchResult(
@@ -78,6 +80,15 @@ public final class SearchDocumentsService implements SearchDocumentsUseCase {
         LOG.log(System.Logger.Level.INFO, outcomeMessage(
                 result, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt), currentRequestId()));
         return result;
+    }
+
+    private CompletableFuture<SourceResult> submit(DocumentSource source, Supplier<List<Document>> fetch) {
+        try {
+            return CompletableFuture.supplyAsync(() -> call(source, fetch), executor);
+        } catch (RejectedExecutionException ignored) {
+            LOG.log(System.Logger.Level.WARNING, "document search was not accepted requestId=" + currentRequestId());
+            throw new SearchOverloadedException();
+        }
     }
 
     private void await(CompletableFuture<SourceResult> sales, CompletableFuture<SourceResult> service) {

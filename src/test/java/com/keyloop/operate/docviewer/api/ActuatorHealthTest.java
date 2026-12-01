@@ -22,7 +22,10 @@ import java.time.Duration;
 import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -74,6 +77,14 @@ class ActuatorHealthTest {
         assertThat(productionProperty("management.endpoint.health.group.liveness.include")).isEqualTo("livenessState");
         assertThat(productionProperty("management.endpoint.health.group.readiness.include"))
                 .isEqualTo("readinessState,db");
+        assertThat(productionProperty("management.endpoint.health.show-details")).isEqualTo("never");
+        assertThat(productionProperty("management.endpoint.health.show-components")).isEqualTo("never");
+        assertThat(productionProperty("management.endpoint.env.show-values")).isEqualTo("never");
+        assertThat(productionProperty("management.endpoint.configprops.show-values")).isEqualTo("never");
+        assertThat(productionProperty("server.error.include-message")).isEqualTo("never");
+        assertThat(productionProperty("server.error.include-binding-errors")).isEqualTo("never");
+        assertThat(productionProperty("server.error.include-stacktrace")).isEqualTo("never");
+        assertThat(productionProperty("server.max-http-request-header-size")).isEqualTo("8KB");
 
         mvc.perform(get("/api/v1/vehicles/{vin}/documents", "1HGCM82633A004352"))
                 .andExpect(status().isBadGateway());
@@ -84,6 +95,16 @@ class ActuatorHealthTest {
         mvc.perform(get("/actuator/beans")).andExpect(status().isNotFound());
         mvc.perform(get("/actuator/configprops")).andExpect(status().isNotFound());
         mvc.perform(get("/actuator/metrics")).andExpect(status().isNotFound());
+        mvc.perform(get("/actuator/heapdump")).andExpect(status().isNotFound());
+        mvc.perform(get("/actuator/threaddump")).andExpect(status().isNotFound());
+        mvc.perform(get("/actuator/loggers")).andExpect(status().isNotFound());
+        mvc.perform(get("/actuator/mappings")).andExpect(status().isNotFound());
+        mvc.perform(get("/actuator/health/liveness"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components").doesNotExist())
+                .andExpect(content().string(not(containsString("password"))))
+                .andExpect(content().string(not(containsString("docviewer"))));
     }
 
     @Test

@@ -148,6 +148,32 @@ class ExternalDocumentAdapterTest {
     }
 
     @Test
+    void oversizedAndControlCharacterFieldsFailWithoutEchoingThePayload() {
+        String oversized = "T".repeat(Document.MAX_TEXT_LENGTH + 1);
+        SERVER.stubFor(get(urlPathEqualTo(SALES_PATH)).willReturn(okJson("""
+                {"salesDocuments":[
+                  {"documentId":"s-1","title":"%s","documentType":"CONTRACT",
+                   "createdAt":"2024-05-01T10:15:30Z","externalReference":"SO-1"}
+                ]}
+                """.formatted(oversized))));
+        assertThatThrownBy(() -> sales.findByVin(VIN))
+                .isInstanceOf(SourceFailureException.class)
+                .hasMessageNotContaining(oversized);
+
+        SERVER.resetAll();
+        SERVER.stubFor(get(urlPathEqualTo(SERVICE_PATH)).willReturn(okJson("""
+                {"repairOrders":[
+                  {"orderId":"r-1","description":"Brake\\r\\nSet-Cookie: injected","category":"REPAIR",
+                   "openedAt":"2024-05-01T10:15:30Z","documentKey":"RO-1"}
+                ]}
+                """)));
+        assertThatThrownBy(() -> service.findByVin(VIN))
+                .isInstanceOf(SourceFailureException.class)
+                .hasMessageNotContaining("Set-Cookie")
+                .hasMessageNotContaining("\r");
+    }
+
+    @Test
     void aNullListAndTooManyDocumentsFailTheSource() {
         SERVER.stubFor(get(urlPathEqualTo(SALES_PATH)).willReturn(okJson("{}")));
         assertThatThrownBy(() -> sales.findByVin(VIN))

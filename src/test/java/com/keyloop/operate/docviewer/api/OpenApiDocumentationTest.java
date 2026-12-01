@@ -8,6 +8,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -31,6 +32,7 @@ class OpenApiDocumentationTest {
                 .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.responses.200").exists())
                 .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.responses.400").exists())
                 .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.responses.502").exists())
+                .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.responses.503").exists())
                 .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.responses.500").exists())
                 .andExpect(jsonPath("$.paths['" + SEARCH + "'].get.parameters[0].name").value("vin"));
     }
@@ -43,6 +45,12 @@ class OpenApiDocumentationTest {
 
         mvc.perform(get("/swagger-ui/index.html"))
                 .andExpect(status().isOk())
-                .andExpect(content().contentTypeCompatibleWith("text/html"));
+                .andExpect(content().contentTypeCompatibleWith("text/html"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(header().doesNotExist("Content-Security-Policy"))
+                .andExpect(header().doesNotExist("Strict-Transport-Security"));
     }
 }

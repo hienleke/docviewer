@@ -101,7 +101,7 @@ A timeout and a source failure stay distinct outcomes. Both exclude that source'
 | A-10 | The stored record is search history, as defined in DR-5. Documents are not copied into the database. If the history record cannot be saved, the search fails. |
 | A-11 | History is written only after both external calls have finished, including when both calls failed. |
 | A-12 | Each mock returns a small list, bounded by 100 documents. Larger result sets are outside this submission. |
-| A-13 | Connect time is limited to 1 second and response time to 2 seconds for each external call. These values are local defaults and can be configured. |
+| A-13 | Connect time is limited to 1 second and response time to 1.5 seconds (`docviewer.external.response-timeout=1500ms`) for each external call. Those two values are local defaults and can be configured. The search's aggregation deadline is a separate 3 second constant, `SearchDocumentsService.AGGREGATION_DEADLINE`. It is not the HTTP read timeout. |
 | A-14 | Observability is satisfied by a request identifier in the logs, timings for each external call and for the search, and a health signal that includes the database. A separate tracing product is not required. |
 | A-15 | Client-visible errors use a short title, status, and detail. They omit exception class names, messages from internal failures, and stack traces. |
 

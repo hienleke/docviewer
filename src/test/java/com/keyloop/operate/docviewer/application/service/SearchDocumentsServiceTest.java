@@ -1,5 +1,6 @@
 package com.keyloop.operate.docviewer.application.service;
 
+import com.keyloop.operate.docviewer.application.exception.SearchOverloadedException;
 import com.keyloop.operate.docviewer.application.port.out.SalesDocumentPort;
 import com.keyloop.operate.docviewer.application.port.out.SearchHistoryRepository;
 import com.keyloop.operate.docviewer.application.port.out.ServiceDocumentPort;
@@ -24,10 +25,13 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,6 +39,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SearchDocumentsServiceTest {
@@ -255,6 +260,42 @@ class SearchDocumentsServiceTest {
         assertThatThrownBy(() -> service(Duration.ofSeconds(3)).search(VIN))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("database unavailable");
+    }
+
+    @Test
+    void aRejectedSubmissionDoesNotSearchOrSaveHistory() {
+        Executor rejecting = command -> {
+            throw new RejectedExecutionException("queue capacity 8");
+        };
+        SearchDocumentsService search = new SearchDocumentsService(
+                salesDocuments, serviceDocuments, searchHistory, rejecting, clock, Duration.ofSeconds(3));
+
+        assertThatThrownBy(() -> search.search(VIN))
+                .isInstanceOf(SearchOverloadedException.class)
+                .hasMessage("The search could not be accepted.")
+                .hasMessageNotContaining("queue");
+
+        verifyNoInteractions(salesDocuments, serviceDocuments, searchHistory);
+    }
+
+    @Test
+    void rejectionAfterTheFirstSubmitDoesNotSaveHistory() {
+        AtomicInteger submissions = new AtomicInteger();
+        Executor rejectingSecond = command -> {
+            if (submissions.incrementAndGet() > 1) {
+                throw new RejectedExecutionException("saturated");
+            }
+            command.run();
+        };
+        when(salesDocuments.findByVin(VIN)).thenReturn(List.of());
+        SearchDocumentsService search = new SearchDocumentsService(
+                salesDocuments, serviceDocuments, searchHistory, rejectingSecond, clock, Duration.ofSeconds(3));
+
+        assertThatThrownBy(() -> search.search(VIN))
+                .isInstanceOf(SearchOverloadedException.class);
+
+        verify(salesDocuments).findByVin(VIN);
+        verifyNoInteractions(serviceDocuments, searchHistory);
     }
 
     @Test

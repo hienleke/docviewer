@@ -27,6 +27,27 @@ class DocumentTest {
     }
 
     @Test
+    void rejectsOversizedTextWithoutEchoingIt() {
+        String oversized = "A".repeat(Document.MAX_TEXT_LENGTH + 1);
+
+        assertThatThrownBy(() -> new Document(
+                "sal-1", oversized, "ORDER", Instant.parse("2024-05-01T00:00:00Z"), "sales:sal-1", DocumentSource.SALES))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("name exceeds " + Document.MAX_TEXT_LENGTH + " characters")
+                .hasMessageNotContaining(oversized);
+    }
+
+    @Test
+    void rejectsControlCharactersWithoutEchoingThem() {
+        assertThatThrownBy(() -> new Document(
+                "sal-1", "Order\r\nX-Injected: yes", "ORDER",
+                Instant.parse("2024-05-01T00:00:00Z"), "sales:sal-1", DocumentSource.SALES))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("name contains a control character")
+                .hasMessageNotContaining("X-Injected");
+    }
+
+    @Test
     void withSourceReturnsANewDocumentAndLeavesTheOriginalUnchanged() {
         Document original = sales("sal-1");
 
