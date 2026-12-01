@@ -1,0 +1,7 @@
+com/keyloop/operate/docviewer/domain/model/DocumentTest.class
+com/keyloop/operate/docviewer/domain/model/VinTest.class
+com/keyloop/operate/docviewer/domain/model/SearchHistoryTest.class
+com/keyloop/operate/docviewer/DocviewerApplicationTests.class
+com/keyloop/operate/docviewer/domain/model/DocumentSearchResultTest.class
+com/keyloop/operate/docviewer/domain/model/SourceResultTest.class
+com/keyloop/operate/docviewer/infrastructure/persistence/JdbcSearchHistoryRepositoryTest$1.class

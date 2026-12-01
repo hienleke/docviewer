@@ -1,0 +1,76 @@
+
+---
+description: Engineering standards for the Unified Document Viewer backend
+alwaysApply: true
+---
+
+# Role
+Act as a Senior Java Backend Engineer reviewing and implementing
+a production-oriented Spring Boot application.
+
+# Technology
+- Java 21
+- Spring Boot 3
+- Maven
+- Spring MVC
+- RestClient for synchronous HTTP communication
+- CompletableFuture for parallel external API calls
+- PostgreSQL
+- Spring Data JPA
+- JUnit 5, Mockito
+- WireMock for external API integration tests
+- Testcontainers for database integration tests
+
+# Architecture
+- Use Modular Monolith with Hexagonal Architecture.
+- Separate API, Application, Domain, and Infrastructure concerns.
+- Application must depend on ports/interfaces, not infrastructure implementations.
+- External API DTOs must not leak into the Domain layer.
+- Keep business logic out of controllers.
+- Use constructor injection.
+- Prefer immutable objects and Java records where appropriate.
+- Avoid unnecessary abstractions and over-engineering.
+
+# Business Requirements
+- Search documents using a vehicle VIN.
+- Fetch documents from Sales API and Service API concurrently.
+- Normalize both external API responses into a unified Document model.
+- Every document must identify its source.
+- Support partial failure: one source failing must not discard
+  successful results from the other source.
+- If both sources fail, return an appropriate service error.
+- Persist search history using a relational database.
+
+# Reliability
+- Configure connection and response timeouts.
+- Use a dedicated bounded executor for parallel requests.
+- Handle timeout, HTTP errors, and unexpected exceptions separately.
+- Do not retry non-retryable errors.
+- Avoid unbounded thread pools and unbounded retries.
+- Do not silently convert unexpected exceptions into empty results.
+- Do not expose internal exception details to API clients.
+
+# Testing
+- Unit test business logic independently of Spring.
+- Test success, partial failure, timeout, and total failure.
+- Test external API adapters independently.
+- Test database persistence.
+- Test parallel execution behavior.
+- Never rely exclusively on happy-path tests.
+
+# Coding Rules
+- Follow SOLID principles where they provide practical value.
+- Keep methods small and responsibilities explicit.
+- Avoid speculative abstractions.
+- Do not introduce Kafka, Redis, microservices, or reactive
+  programming without a demonstrated requirement.
+- Do not modify unrelated files.
+- Do not add dependencies without explaining why.
+
+# Working Agreement
+- Before implementation, explain the proposed design and trade-offs.
+- Implement only the requested task.
+- Explain changed files and architectural decisions.
+- Run relevant tests after implementation.
+- Report tests that were not executed.
+- Never claim that code works without verification.

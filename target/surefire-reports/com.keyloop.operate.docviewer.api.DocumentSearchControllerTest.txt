@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.keyloop.operate.docviewer.api.DocumentSearchControllerTest
+-------------------------------------------------------------------------------
+Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.417 s -- in com.keyloop.operate.docviewer.api.DocumentSearchControllerTest

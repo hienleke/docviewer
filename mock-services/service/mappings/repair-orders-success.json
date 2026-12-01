@@ -1,0 +1,24 @@
+{
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/vehicles/[A-Za-z0-9]+/repair-orders"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "repairOrders": [
+        {
+          "orderId": "r-1",
+          "description": "Brake service",
+          "category": "REPAIR",
+          "openedAt": "2024-05-01T10:15:30Z",
+          "documentKey": "RO-1"
+        }
+      ]
+    }
+  }
+}
