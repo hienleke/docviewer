@@ -122,56 +122,93 @@ The insert runs only after both calls have produced a `SourceResult`. `@Transact
 
 An invalid VIN throws `InvalidVinException` from `Vin.parse` on the controller thread. `search` is not called.
 
+## Target System Architecture
+
+```mermaid
 flowchart TB
-    CLIENT["💻 Client"]
+    Client[Client]
 
-    subgraph EDGE["Edge Layer"]
-        GW["🚪 API Gateway"]
-        LB["⚖️ Load Balancer"]
-    end
+    Gateway[API Gateway]
+    LB[Load Balancer]
 
-    subgraph K8S["☸️ Kubernetes Cluster"]
-        subgraph APP["Application Layer"]
-            P1["☕ Spring Boot Pod 1"]
-            P2["☕ Spring Boot Pod 2"]
-            P3["☕ Spring Boot Pod 3"]
-            HPA["📈 Horizontal Pod Autoscaler"]
-        end
+    subgraph APP["Application Layer - Kubernetes"]
+        Pod1[Spring Boot Pod 1]
+        Pod2[Spring Boot Pod 2]
+        Pod3[Spring Boot Pod 3]
+        HPA[Horizontal Pod Autoscaler]
     end
 
     subgraph CACHE["Cache Layer"]
-        REDIS[("⚡ Redis Cluster")]
+        RedisPrimary[Redis Primary]
+        RedisReplica[Redis Replica]
     end
 
-    subgraph DATA["Database Layer"]
-        PRIMARY[("🐘 PostgreSQL Primary")]
-        REPLICA[("📖 PostgreSQL Read Replicas")]
+    subgraph DB["Database Layer"]
+        DBPrimary[(PostgreSQL Primary)]
+        DBReplica1[(Read Replica 1)]
+        DBReplica2[(Read Replica 2)]
     end
 
     subgraph EXTERNAL["External Services"]
-        SALES["Sales API"]
-        SERVICE["Service API"]
+        Sales[Sales API]
+        Service[Service API]
     end
 
     subgraph OBS["Observability"]
-        MONITOR["📊 Metrics / Grafana"]
-        LOG["📝 Centralized Logging"]
-        TRACE["🔍 Distributed Tracing"]
+        Metrics[Prometheus]
+        Dashboard[Grafana]
+        Logs[Centralized Logging]
+        Tracing[Distributed Tracing]
     end
 
-    CLIENT --- GW --- LB
-    LB --- P1
-    LB --- P2
-    LB --- P3
-    HPA -.-> APP
+    Client --- Gateway
+    Gateway --- LB
 
-    APP --- REDIS
-    APP --- PRIMARY
-    PRIMARY --- REPLICA
-    APP --- SALES
-    APP --- SERVICE
-    APP --- OBS
-    
+    LB --- Pod1
+    LB --- Pod2
+    LB --- Pod3
+
+    HPA -.-> Pod1
+    HPA -.-> Pod2
+    HPA -.-> Pod3
+
+    Pod1 --- RedisPrimary
+    Pod2 --- RedisPrimary
+    Pod3 --- RedisPrimary
+
+    RedisPrimary --- RedisReplica
+
+    Pod1 --- DBPrimary
+    Pod2 --- DBPrimary
+    Pod3 --- DBPrimary
+
+    DBPrimary --- DBReplica1
+    DBPrimary --- DBReplica2
+
+    Pod1 --- Sales
+    Pod1 --- Service
+
+    Pod1 --- Metrics
+    Pod1 --- Logs
+    Pod1 --- Tracing
+
+    Metrics --- Dashboard
+```
+
+### Suggested deployment topology
+
+| Component | Initial deployment |
+|---|---:|
+| API Gateway | 2 replicas |
+| Spring Boot | 3 Pods, autoscale up to 10 |
+| Redis | 1 Primary + 1 Replica |
+| PostgreSQL | 1 Primary + 2 Read Replicas |
+| Prometheus | 1 instance |
+| Grafana | 1 instance |
+| Logging / Tracing Collectors | 2 instances |
+
+*Replica counts are illustrative architecture assumptions, not capacity-tested values.*
+
 ## 5. Application layer
 
 `search(Vin)` does four things, in this order:
